@@ -2,6 +2,8 @@
 # Rust toolchain is resolved from rustup's default toolchain.
 CARGO ?= $(shell ls -d $(HOME)/.rustup/toolchains/stable-*/bin/cargo 2>/dev/null | head -1)
 CMAKE ?= cmake
+# Signing Team ID baked into the driver's bridge auth check; empty for unsigned local builds.
+SOTTO_TEAM_ID ?=
 
 # Swift Testing ships in the Command Line Tools but isn't on the default search
 # path there; add it when full Xcode isn't selected. Harmless no-op under Xcode.
@@ -21,7 +23,7 @@ denoiser:
 	@test -f denoiser/target/release/libsotto_denoiser.a && echo "denoiser: built libsotto_denoiser.a"
 
 driver:
-	$(CMAKE) -S driver -B driver/build -DCMAKE_BUILD_TYPE=Release
+	$(CMAKE) -S driver -B driver/build -DCMAKE_BUILD_TYPE=Release -DSOTTO_TEAM_ID=$(SOTTO_TEAM_ID)
 	$(CMAKE) --build driver/build
 	@test -d driver/build/SottoAudio.driver && echo "driver: built SottoAudio.driver"
 

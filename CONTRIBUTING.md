@@ -19,3 +19,16 @@ behaviour only, and were used to inform our own, independent design.
 
 Run `make test` before opening a PR. Each change should follow the existing
 test-first pattern.
+
+## Builds and releases
+
+GitHub Actions, all signed with the `APPLE_DEV_CERT_P12` and
+`APPLE_DEV_CERT_PASSWORD` secrets (not notarized):
+
+- **Release**: push a tag `v0.2.0` (or run it by hand with a version). Builds,
+  signs and publishes `Sotto-<version>.pkg` as a GitHub release.
+- **Personal build**: run it on any branch. Same signed `.pkg`, kept as a run
+  artifact only; nothing is published. Untick `sign` for an ad-hoc build.
+
+Locally: `make SOTTO_TEAM_ID=<team> driver app`, then
+`SIGN_IDENTITY=<cert> scripts/codesign.sh` and `scripts/make_pkg.sh <version>`.
