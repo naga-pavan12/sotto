@@ -22,6 +22,7 @@ struct MenuView: View {
             micSection
             strengthSection
             compareButton
+            testButton
             Divider()
             statusRow
             Divider()
@@ -81,6 +82,20 @@ struct MenuView: View {
             .disabled(!model.enabled)
             .onDisappear { model.compareOriginal(false) }
             .opacity(model.enabled ? 1 : 0.4)
+    }
+
+    private var testButton: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: $model.testing) {
+                Text("Listen to myself").font(.system(size: 12))
+            }
+            .toggleStyle(.switch).tint(sottoTeal)
+            if model.testing {
+                Text("Plays on your current output. Use headphones to avoid feedback.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+        }
+        .onDisappear { model.testing = false }
     }
 
     private var statusRow: some View {

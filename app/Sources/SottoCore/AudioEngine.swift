@@ -1,4 +1,5 @@
 import AudioToolbox
+import AVFoundation
 import CoreAudio
 import Foundation
 import os
@@ -26,6 +27,7 @@ public final class AudioEngine {
     // Owned RT resources; freed only after IO procs are destroyed and DSP exits.
     private var ringIn: OpaquePointer?
     private var ringOut: OpaquePointer?
+    private var ringMonitor: OpaquePointer?
     private var resampler: OpaquePointer?
     private var monoScratch: UnsafeMutableBufferPointer<Float>?
     private var rsScratch: UnsafeMutableBufferPointer<Float>?
@@ -40,11 +42,23 @@ public final class AudioEngine {
     private let wake = DispatchSemaphore(value: 0)
     private let dspExited = DispatchSemaphore(value: 0)
     private let runningFlag = OSAllocatedUnfairLock(initialState: false)
+    private var monitorEngine: AVAudioEngine?
+    private let monitorFlag = OSAllocatedUnfairLock(initialState: false)
     private var micChannels = 1
     private var micRate = 48000.0
 
     public var strength: Int = 90 { didSet { chain.requestStrength(strength) } }
     public var bypass: Bool = false { didSet { chain.setBypass(bypass) } }
+
+    /// Plays the processed signal on the default output so the result can be heard
+    /// without another app. Main thread only, like start/stop.
+    public var monitor: Bool {
+        get { monitorFlag.withLock { $0 } }
+        set {
+            monitorFlag.withLock { $0 = newValue }
+            if newValue { startMonitor() } else { stopMonitor() }
+        }
+    }
 
     public init?() {
         guard let d = DFNDenoiser() else { return nil }
@@ -66,6 +80,7 @@ public final class AudioEngine {
 
         ringIn = spsc_create(UInt32(hop * 16))
         ringOut = spsc_create(UInt32(hop * 16))
+        ringMonitor = spsc_create(UInt32(hop * 16))
         if micRate != sr { resampler = rs_create(micRate, sr) }
 
         // Preallocate per-callback scratch so the RT threads never malloc.
@@ -86,11 +101,14 @@ public final class AudioEngine {
         try installBridgeProc()
         guard AudioDeviceStart(bridgeID, bridgeProc) == noErr,
               AudioDeviceStart(micID, micProc) == noErr else { throw EngineError.ioProcFailed }
+        if monitor { startMonitor() }
     }
 
     public func stop() {
         let wasRunning = runningFlag.withLock { r -> Bool in defer { r = false }; return r }
         guard wasRunning else { return }
+
+        stopMonitor()
 
         // 1) Destroy IO procs first; DestroyIOProcID drains any in-flight callback,
         //    so no audio thread touches the rings after this returns.
@@ -105,6 +123,7 @@ public final class AudioEngine {
         // 3) Now nothing can touch the RT resources; free them.
         if let r = ringIn { spsc_destroy(r); ringIn = nil }
         if let r = ringOut { spsc_destroy(r); ringOut = nil }
+        if let r = ringMonitor { spsc_destroy(r); ringMonitor = nil }
         if let r = resampler { rs_destroy(r); resampler = nil }
         monoScratch?.deallocate(); monoScratch = nil
         rsScratch?.deallocate(); rsScratch = nil
@@ -112,6 +131,36 @@ public final class AudioEngine {
     }
 
     public func setBypass(_ on: Bool) { chain.setBypass(on) }
+
+    // MARK: - Monitor (listen to the result)
+
+    private func startMonitor() {
+        guard monitorEngine == nil, let ring = ringMonitor else { return }  // not running yet: start() retries
+        var stale = [Float](repeating: 0, count: hop)
+        while spsc_read(ring, &stale, UInt32(hop)) > 0 {}
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false)!
+        let source = AVAudioSourceNode(format: format) { _, _, frames, audio in
+            let buffers = UnsafeMutableAudioBufferListPointer(audio)
+            guard let ptr = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let got = Int(spsc_read(ring, ptr, frames))
+            if got < Int(frames) { for i in got..<Int(frames) { ptr[i] = 0 } }
+            return noErr
+        }
+        let engine = AVAudioEngine()
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        do {
+            try engine.start()
+            monitorEngine = engine
+        } catch {
+            monitorFlag.withLock { $0 = false }
+        }
+    }
+
+    private func stopMonitor() {
+        monitorEngine?.stop()
+        monitorEngine = nil
+    }
 
     // MARK: - Real-time IO (no allocation, no locks beyond the lock-free rings)
 
@@ -165,6 +214,8 @@ public final class AudioEngine {
     private func dspLoop() {
         let ring = ringIn!
         let outRing = ringOut!
+        let monitorRing = ringMonitor!
+        let monitoring = monitorFlag
         let scratch = dspScratch!
         while runningFlag.withLock({ $0 }) {
             wake.wait()
@@ -174,6 +225,9 @@ public final class AudioEngine {
                 let input = Array(UnsafeBufferPointer(start: scratch.baseAddress, count: hop))
                 let out = chain.processHop(input)
                 _ = out.withUnsafeBufferPointer { spsc_write(outRing, $0.baseAddress, UInt32(hop)) }
+                if monitoring.withLock({ $0 }) {
+                    _ = out.withUnsafeBufferPointer { spsc_write(monitorRing, $0.baseAddress, UInt32(hop)) }
+                }
             }
         }
         dspExited.signal()

@@ -25,13 +25,16 @@ private final class TestAudioSystem: AudioSystem {
 private final class TestEngine: CaptureEngine {
     var strength = 0
     var bypass = false
+    var monitor = false
     var startedUID: String?
     var bypassAtStart = false
+    var monitorAtStart = false
     var stopped = false
 
     func start(micUID: String) throws {
         startedUID = micUID
         bypassAtStart = bypass
+        monitorAtStart = monitor
     }
     func stop() { stopped = true }
 }
@@ -119,4 +122,42 @@ private final class TestEngine: CaptureEngine {
     #expect(engines.last?.stopped == true)
     system.setRecording(true)
     #expect(engines.count == 3)
+}
+
+@MainActor
+@Test func listeningTestRunsEngineWithoutAnyApp() {
+    let system = TestAudioSystem()
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var engines: [TestEngine] = []
+    let model = AppModel(system: system, defaults: defaults) {
+        let engine = TestEngine()
+        engines.append(engine)
+        return engine
+    }
+    #expect(engines.isEmpty)
+
+    model.testing = true
+    #expect(engines.count == 1)
+    #expect(engines.first?.monitorAtStart == true)
+    #expect(model.statusLine == "Testing · hearing cleaned audio")
+    model.compareOriginal(true)
+    #expect(model.statusLine == "Testing · hearing original audio")
+    #expect(engines.first?.bypass == true)
+
+    model.testing = false
+    #expect(engines.first?.monitor == false)
+    #expect(engines.first?.stopped == true)
+    #expect(!model.isCapturing)
+
+    // A call keeps the engine alive when the test ends.
+    system.setRecording(true)
+    model.testing = true
+    #expect(engines.count == 2)
+    #expect(engines.last?.monitor == true)
+    model.testing = false
+    #expect(engines.last?.monitor == false)
+    #expect(engines.last?.stopped == false)
+    #expect(model.isCapturing)
 }

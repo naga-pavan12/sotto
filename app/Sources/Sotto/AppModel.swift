@@ -5,6 +5,7 @@ import SottoCore
 protocol CaptureEngine: AnyObject {
     var strength: Int { get set }
     var bypass: Bool { get set }
+    var monitor: Bool { get set }
     func start(micUID: String) throws
     func stop()
 }
@@ -19,6 +20,15 @@ final class AppModel {
             defaults.set(enabled, forKey: "enabled")
             if !enabled { comparing = false }
             updateBypass()
+        }
+    }
+    /// Plays the processed mic on the default output, so the result can be heard without another app.
+    var testing = false {
+        didSet {
+            guard testing != oldValue else { return }
+            if !testing { comparing = false; updateBypass() }
+            engine?.monitor = testing
+            reconcile()
         }
     }
     var strength: Int {
@@ -45,6 +55,7 @@ final class AppModel {
         if let startError { return startError }
         guard !selectedMicUID.isEmpty else { return "No microphone available for Sotto" }
         guard isCapturing else { return "Sotto Microphone is idle" }
+        if testing { return enabled && !comparing ? "Testing · hearing cleaned audio" : "Testing · hearing original audio" }
         return enabled && !comparing ? "Sotto Microphone · cleaning audio" : "Sotto Microphone · original audio"
     }
 
@@ -105,7 +116,7 @@ final class AppModel {
             stop()
             selectedMicUID = uid
         }
-        guard !uid.isEmpty, system.isSottoMicrophoneInUse else {
+        guard !uid.isEmpty, system.isSottoMicrophoneInUse || testing else {
             stop()
             return
         }
@@ -113,6 +124,7 @@ final class AppModel {
         guard let candidate = makeEngine() else { startError = "Denoiser failed to load"; return }
         candidate.strength = strength
         candidate.bypass = !enabled || comparing
+        candidate.monitor = testing
         do {
             try candidate.start(micUID: uid)
             engine = candidate
