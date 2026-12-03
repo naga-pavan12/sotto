@@ -35,7 +35,7 @@ struct SottoApp: App {
                 ?? NSImage()
         }
         image.isTemplate = true
-        image.size = NSSize(width: 26, height: 16)
+        image.size = NSSize(width: 20, height: 12)
         return image
     }()
 }
