@@ -2,6 +2,9 @@
 # Assemble Sotto.app from the built executable.
 set -euo pipefail
 APP="app/build/Sotto.app"
+VERSION="${VERSION:-0.1.0}"
+# CFBundleShortVersionString must be numeric: drop any "-dev.abc1234" suffix.
+SHORT_VERSION="${VERSION%%-*}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp art/Sotto.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -16,7 +19,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Sotto</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSUIElement</key><false/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSMicrophoneUsageDescription</key><string>Sotto captures your microphone to remove background noise.</string>

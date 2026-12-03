@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build a double-click installer that places the driver and app, then restarts
-# Core Audio. Unsigned by default; pass a Developer ID to --sign for distribution.
+# Core Audio. Run scripts/codesign.sh first to sign the app and driver inside it
+# (the .pkg itself is left unsigned: that takes an installer certificate).
 set -euo pipefail
 VERSION="${1:-0.1.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -1,0 +1,106 @@
+# Reusable: builds Sotto.pkg (driver + app) on Apple silicon and uploads it as
+# an artifact. Called by release.yml (publishes it) and personal.yml (doesn't).
+#
+# Signing uses the same secrets as the other farfromrefug projects:
+#   APPLE_DEV_CERT_P12       base64 .p12 of an Apple Development (or Developer ID) certificate
+#   APPLE_DEV_CERT_PASSWORD  its password
+# APPLE_DEV_PROFILE isn't needed: Sotto has no entitlement that wants a profile.
+# The certificate's Team ID is baked into the driver, which only lets an app
+# signed by that team write to the bridge. Not notarized: `xattr -cr` the app
+# after downloading. The .pkg itself is unsigned (an installer certificate is
+# a different one); the app and driver inside it are signed.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Version for the app and the package name; default 0.0.0-dev.<sha>"
+        type: string
+        default: ""
+      sign:
+        description: "Sign with the APPLE_DEV_* secrets (else ad-hoc)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Sotto.pkg (Apple silicon)
+    runs-on: macos-15
+    env:
+      APPLE_DEV_CERT_P12: ${{ secrets.APPLE_DEV_CERT_P12 }}
+      APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: denoiser
+      - name: Install CMake
+        run: command -v cmake >/dev/null || brew install cmake
+      - name: Name the version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: echo "VERSION=${INPUT_VERSION:-0.0.0-dev.${GITHUB_SHA::7}}" >> "$GITHUB_ENV"
+      - name: Import the signing certificate
+        if: inputs.sign
+        run: |
+          if [ -z "$APPLE_DEV_CERT_P12" ]; then
+            echo "::error::the APPLE_DEV_CERT_P12 secret isn't set (or run with sign off for an ad-hoc build)"
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          echo "$APPLE_DEV_CERT_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_DEV_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          # The intermediate that issued Apple Development certificates: without
+          # it in the keychain the identity isn't valid (the runner has no copy).
+          curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/wwdr.cer"
+          security import "$RUNNER_TEMP/wwdr.cer" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          existing=$(security list-keychains -d user | tr -d '"')
+          # shellcheck disable=SC2086 # one word per keychain path
+          security list-keychains -d user -s "$keychain" $existing
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          identity=$(printf '%s\n' "$identities" | awk '/^ *1\)/ {print $2}')
+          if [ -z "$identity" ]; then
+            echo "::error::no valid code signing identity in APPLE_DEV_CERT_P12. Without the validity check:"
+            security find-identity -p codesigning "$keychain"
+            exit 1
+          fi
+          echo "Signing with $(printf '%s\n' "$identities" | sed -n 1p)"
+          team=$(security find-certificate -Z -p -a "$keychain" \
+            | awk -v sha="$identity" '$1=="SHA-1" {on = ($3==sha)} on' \
+            | sed -n '/BEGIN/,/END/p' \
+            | openssl x509 -noout -subject -nameopt RFC2253 | sed -E 's/.*OU=([A-Z0-9]+).*/\1/')
+          if [ -z "$team" ] || [ ${#team} -ne 10 ]; then
+            echo "::error::couldn't read the Team ID from the certificate (got '$team')"
+            exit 1
+          fi
+          {
+            echo "SIGN_IDENTITY=$identity"
+            echo "KEYCHAIN_PATH=$keychain"
+            echo "SOTTO_TEAM_ID=$team"
+          } >> "$GITHUB_ENV"
+      - name: Build the denoiser, the driver and the app
+        run: make CARGO=cargo denoiser driver app
+      - name: Sign
+        run: bash scripts/codesign.sh
+      - name: Package
+        run: bash scripts/make_pkg.sh "$VERSION"
+      - name: Remove the signing keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/wwdr.cer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg
+          path: dist/*.pkg
+          retention-days: 30
